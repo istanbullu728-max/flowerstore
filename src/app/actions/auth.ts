@@ -68,7 +68,9 @@ export async function registerShop(input: {
       }
       if (res.error === "phone") return { ok: false, error: "Bu telefonla zaten bir mağaza var." };
       if (res.error === "slug") continue; // yarış durumu, yeni slug dene
-      return { ok: false, error: "Mağaza oluşturulamadı. Lütfen tekrar deneyin." };
+      // Geliştirme modunda gerçek nedeni de göster ki sorun hemen anlaşılsın
+      const detail = process.env.NODE_ENV !== "production" && res.detail ? ` (${res.detail})` : "";
+      return { ok: false, error: `Mağaza oluşturulamadı. Lütfen tekrar deneyin.${detail}` };
     }
     return { ok: false, error: "Mağaza adresi üretilemedi, farklı bir ad deneyin." };
   } catch (e) {

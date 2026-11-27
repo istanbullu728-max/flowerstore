@@ -24,7 +24,7 @@ export interface Store {
   getPinHash(id: string): Promise<string | null>;
   phoneTaken(phone: string, exceptId?: string): Promise<boolean>;
   takenSlugs(base: string): Promise<Set<string>>;
-  createShop(n: NewShop): Promise<{ id: string } | { error: "phone" | "slug" | "unknown" }>;
+  createShop(n: NewShop): Promise<{ id: string } | { error: "phone" | "slug" | "unknown"; detail?: string }>;
   updateShop(id: string, patch: ShopPatch): Promise<Shop | null>;
   deleteShop(id: string): Promise<void>;
   listShops(): Promise<Shop[]>;
@@ -55,6 +55,10 @@ interface DbFile {
 export const DATA_DIR = path.join(process.cwd(), "data");
 const DB_FILE = path.join(DATA_DIR, "db.json");
 
+function sleepSync(ms: number) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 function stripPin(s: StoredShop): Shop {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { pin_code, ...rest } = s;
@@ -66,19 +70,52 @@ class LocalStore implements Store {
   private queue: Promise<unknown> = Promise.resolve();
 
   private read(): DbFile {
-    try {
-      const raw = JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
-      return { shops: raw.shops ?? [], products: raw.products ?? [] };
-    } catch {
-      return { shops: [], products: [] };
+    // Windows'ta dosya anlık kilitli olabilir (antivirüs / editör tarayıcısı) -> kısa tekrar dene
+    for (let i = 0; i < 6; i++) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
+        return { shops: raw.shops ?? [], products: raw.products ?? [] };
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") break; // dosya henüz yok -> boş veritabanı
+        if (code !== "EBUSY" && code !== "EPERM" && code !== "EACCES") break;
+        sleepSync(40 * (i + 1));
+      }
     }
+    return { shops: [], products: [] };
   }
 
   private write(data: DbFile) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
+    const json = JSON.stringify(data, null, 2);
     const tmp = `${DB_FILE}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
-    fs.renameSync(tmp, DB_FILE);
+
+    // 1) Önce güvenli yol: geçici dosyaya yaz, sonra yeniden adlandır (kilit varsa tekrar dene)
+    for (let i = 0; i < 6; i++) {
+      try {
+        fs.writeFileSync(tmp, json, "utf8");
+        fs.renameSync(tmp, DB_FILE);
+        return;
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code !== "EBUSY" && code !== "EPERM" && code !== "EACCES") break;
+        sleepSync(40 * (i + 1));
+      }
+    }
+    // 2) Olmazsa doğrudan üzerine yaz (yazmalar zaten sıraya dizildiği için güvenli)
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {}
+    for (let i = 0; i < 6; i++) {
+      try {
+        fs.writeFileSync(DB_FILE, json, "utf8");
+        return;
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (i === 5 || (code !== "EBUSY" && code !== "EPERM" && code !== "EACCES")) throw e;
+        sleepSync(40 * (i + 1));
+      }
+    }
   }
 
   /** Yazmaları sıraya dizer (aynı anda iki istek dosyayı bozmasın). */
@@ -138,8 +175,8 @@ class LocalStore implements Store {
         return { id: shop.id };
       });
     } catch (e) {
-      console.error(e);
-      return { error: "unknown" as const };
+      console.error("[LocalStore.createShop]", e);
+      return { error: "unknown" as const, detail: e instanceof Error ? e.message : String(e) };
     }
   }
   async updateShop(id: string, patch: ShopPatch) {
@@ -267,8 +304,8 @@ class SupabaseStore implements Store {
       .single();
     if (!error && data) return { id: data.id as string };
     if (error?.code === "23505") return { error: error.message.includes("phone") ? ("phone" as const) : ("slug" as const) };
-    console.error(error);
-    return { error: "unknown" as const };
+    console.error("[SupabaseStore.createShop]", error);
+    return { error: "unknown" as const, detail: error?.message };
   }
   async updateShop(id: string, patch: ShopPatch) {
     const { data, error } = await db().from("shops").update(patch).eq("id", id).select(SHOP_COLUMNS).maybeSingle();
