@@ -1,8 +1,10 @@
 "use server";
 
 import { timingSafeEqual } from "node:crypto";
-import { db } from "@/lib/supabase";
+import bcrypt from "bcryptjs";
+import { getStore } from "@/lib/store";
 import { createAdminSession, destroyAdminSession, isAdminSession } from "@/lib/session";
+import { adminPassword } from "@/lib/admin-config";
 import { clientIp, hit } from "@/lib/ratelimit";
 import type { ShopStatus } from "@/lib/types";
 
@@ -19,7 +21,7 @@ function fail(e: unknown): Res {
 }
 
 export async function adminLogin(password: string): Promise<Res> {
-  const expected = process.env.SUPER_ADMIN_PASSWORD;
+  const expected = adminPassword();
   if (!expected) return { ok: false, error: "SUPER_ADMIN_PASSWORD .env.local dosyasında tanımlı değil." };
 
   const ip = await clientIp();
@@ -41,8 +43,7 @@ export async function adminSetStatus(shopId: string, status: ShopStatus): Promis
   try {
     await requireAdmin();
     if (!["trial", "active", "expired"].includes(status)) return { ok: false, error: "Geçersiz durum." };
-    const { error } = await db().from("shops").update({ status }).eq("id", shopId);
-    if (error) throw error;
+    await getStore().updateShop(shopId, { status });
     return { ok: true };
   } catch (e) {
     return fail(e);
@@ -54,13 +55,11 @@ export async function adminExtendTrial(shopId: string, days: number): Promise<Re
   try {
     await requireAdmin();
     const d = Math.min(365, Math.max(1, Math.floor(days)));
-    const { data } = await db().from("shops").select("trial_ends_at").eq("id", shopId).single();
-    const base = Math.max(Date.now(), data ? new Date(data.trial_ends_at).getTime() : 0);
-    const { error } = await db()
-      .from("shops")
-      .update({ trial_ends_at: new Date(base + d * 86_400_000).toISOString(), status: "trial" })
-      .eq("id", shopId);
-    if (error) throw error;
+    const store = getStore();
+    const shop = await store.getShopById(shopId);
+    if (!shop) return { ok: false, error: "Mağaza bulunamadı." };
+    const base = Math.max(Date.now(), new Date(shop.trial_ends_at).getTime());
+    await store.updateShop(shopId, { trial_ends_at: new Date(base + d * 86_400_000).toISOString(), status: "trial" });
     return { ok: true };
   } catch (e) {
     return fail(e);
@@ -70,8 +69,7 @@ export async function adminExtendTrial(shopId: string, days: number): Promise<Re
 export async function adminSetPublished(shopId: string, published: boolean): Promise<Res> {
   try {
     await requireAdmin();
-    const { error } = await db().from("shops").update({ is_published: published }).eq("id", shopId);
-    if (error) throw error;
+    await getStore().updateShop(shopId, { is_published: published });
     return { ok: true };
   } catch (e) {
     return fail(e);
@@ -81,8 +79,7 @@ export async function adminSetPublished(shopId: string, published: boolean): Pro
 export async function adminDeleteShop(shopId: string): Promise<Res> {
   try {
     await requireAdmin();
-    const { error } = await db().from("shops").delete().eq("id", shopId);
-    if (error) throw error;
+    await getStore().deleteShop(shopId);
     return { ok: true };
   } catch (e) {
     return fail(e);
@@ -93,9 +90,7 @@ export async function adminResetPin(shopId: string, pin: string): Promise<Res> {
   try {
     await requireAdmin();
     if (!/^\d{4}$/.test(pin)) return { ok: false, error: "PIN 4 rakam olmalı." };
-    const bcrypt = (await import("bcryptjs")).default;
-    const { error } = await db().from("shops").update({ pin_code: await bcrypt.hash(pin, 8) }).eq("id", shopId);
-    if (error) throw error;
+    await getStore().updateShop(shopId, { pin_code: await bcrypt.hash(pin, 8) });
     return { ok: true };
   } catch (e) {
     return fail(e);

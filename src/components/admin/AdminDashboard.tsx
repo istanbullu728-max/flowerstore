@@ -23,7 +23,15 @@ const STATUS_STYLE: Record<ShopStatus, string> = {
 };
 const STATUS_LABEL: Record<ShopStatus, string> = { trial: "Deneme", active: "Aktif", expired: "Süresi Doldu" };
 
-export function AdminDashboard({ shops, productCount }: { shops: Shop[]; productCount: Record<string, number> }) {
+export function AdminDashboard({
+  shops,
+  productCount,
+  localMode = false,
+}: {
+  shops: Shop[];
+  productCount: Record<string, number>;
+  localMode?: boolean;
+}) {
   const router = useRouter();
   const toast = useToast();
   const [, start] = useTransition();
@@ -73,6 +81,11 @@ export function AdminDashboard({ shops, productCount }: { shops: Shop[]; product
       </header>
 
       <main className="mx-auto max-w-6xl space-y-5 px-4 py-6">
+        {localMode && (
+          <p className="rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            Yerel mod: veriler bu bilgisayardaki <code className="font-semibold">data/db.json</code> dosyasında saklanıyor. Canlıya çıkarken Supabase anahtarlarını ekleyin.
+          </p>
+        )}
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
           {[
             { k: "all", label: "Toplam Mağaza", v: stats.total, c: "text-brand-900" },

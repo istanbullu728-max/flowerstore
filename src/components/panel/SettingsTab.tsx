@@ -71,7 +71,7 @@ export function SettingsTab({ shop, setShop }: { shop: Shop; setShop: React.Disp
     });
   };
 
-  const logoOk = f.logo_url && isHttpUrl(f.logo_url);
+  const logoOk = f.logo_url && (isHttpUrl(f.logo_url) || f.logo_url.startsWith("/api/uploads/"));
 
   return (
     <div className="space-y-4">

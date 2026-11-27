@@ -1,6 +1,6 @@
 "use server";
 
-import { db } from "@/lib/supabase";
+import { getStore } from "@/lib/store";
 import { getSessionShopId } from "@/lib/session";
 import type { Product } from "@/lib/types";
 import { STARTER_PRODUCTS } from "@/lib/starter-products";
@@ -40,30 +40,20 @@ export async function addProduct(input: {
     if (!Number.isFinite(price) || price < 0 || price > 10_000_000) return { ok: false, error: "Geçerli bir fiyat girin." };
     if (image_url && !isHttpUrl(image_url)) return { ok: false, error: "Görsel bağlantısı http:// veya https:// ile başlamalı." };
 
+    const store = getStore();
     // Yeni ürün listenin başında görünsün
-    const { data: first } = await db()
-      .from("products")
-      .select("sort_order")
-      .eq("shop_id", shop_id)
-      .order("sort_order", { ascending: true })
-      .limit(1)
-      .maybeSingle();
-
-    const { data, error } = await db()
-      .from("products")
-      .insert({
-        shop_id,
-        name,
-        category,
-        price,
-        description: input.description.trim().slice(0, 500) || null,
-        image_url,
-        sort_order: (first?.sort_order ?? 0) - 1,
-      })
-      .select("*")
-      .single();
-    if (error) throw error;
-    return { ok: true, data: data as Product };
+    const first = await store.minSortOrder(shop_id);
+    const data = await store.addProduct({
+      shop_id,
+      name,
+      category,
+      price,
+      description: input.description.trim().slice(0, 500) || null,
+      image_url,
+      in_stock: true,
+      sort_order: first - 1,
+    });
+    return { ok: true, data };
   } catch (e) {
     return fail(e);
   }
@@ -75,7 +65,7 @@ export async function updateProduct(
 ): Promise<Res> {
   try {
     const shop_id = await requireShopId();
-    const update: Record<string, unknown> = {};
+    const update: { price?: number; in_stock?: boolean; name?: string } = {};
     if (patch.price !== undefined) {
       const p = Number(patch.price);
       if (!Number.isFinite(p) || p < 0 || p > 10_000_000) return { ok: false, error: "Geçerli bir fiyat girin." };
@@ -89,8 +79,7 @@ export async function updateProduct(
     }
     if (!Object.keys(update).length) return { ok: true };
 
-    const { error } = await db().from("products").update(update).eq("id", id).eq("shop_id", shop_id);
-    if (error) throw error;
+    await getStore().updateProduct(id, shop_id, update);
     return { ok: true };
   } catch (e) {
     return fail(e);
@@ -100,8 +89,7 @@ export async function updateProduct(
 export async function deleteProduct(id: string): Promise<Res> {
   try {
     const shop_id = await requireShopId();
-    const { error } = await db().from("products").delete().eq("id", id).eq("shop_id", shop_id);
-    if (error) throw error;
+    await getStore().deleteProduct(id, shop_id);
     return { ok: true };
   } catch (e) {
     return fail(e);
@@ -111,13 +99,12 @@ export async function deleteProduct(id: string): Promise<Res> {
 export async function addStarterProducts(): Promise<Res<Product[]>> {
   try {
     const shop_id = await requireShopId();
-    const { count } = await db().from("products").select("id", { count: "exact", head: true }).eq("shop_id", shop_id);
-    if ((count ?? 0) > 0) return { ok: false, error: "Örnek ürünler sadece boş mağazaya eklenir." };
-
-    const rows = STARTER_PRODUCTS.map((p, i) => ({ ...p, shop_id, sort_order: i }));
-    const { data, error } = await db().from("products").insert(rows).select("*").order("sort_order");
-    if (error) throw error;
-    return { ok: true, data: data as Product[] };
+    const store = getStore();
+    if ((await store.countProducts(shop_id)) > 0) {
+      return { ok: false, error: "Örnek ürünler sadece boş mağazaya eklenir." };
+    }
+    const rows = STARTER_PRODUCTS.map((p, i) => ({ ...p, shop_id, in_stock: true, sort_order: i }));
+    return { ok: true, data: await store.addProducts(rows) };
   } catch (e) {
     return fail(e);
   }

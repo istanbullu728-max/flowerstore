@@ -1,4 +1,7 @@
 import "server-only";
+import fs from "node:fs";
+import path from "node:path";
+import { randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
 import { SignJWT, jwtVerify } from "jose";
 
@@ -6,15 +9,37 @@ const SHOP_COOKIE = "cv_session";
 const ADMIN_COOKIE = "cv_admin";
 const MONTH = 60 * 60 * 24 * 30;
 
-function secret() {
-  const s = process.env.SESSION_SECRET;
-  if (!s || s.length < 16) {
+let cachedSecret: Uint8Array | null = null;
+
+/**
+ * Oturum imza anahtarı:
+ *  1) SESSION_SECRET ortam değişkeni
+ *  2) yoksa data/.session-secret dosyasında otomatik üretilip saklanır (yerel mod: kurulum gerekmez)
+ *  3) dosya yazılamıyorsa (örn. salt-okunur sunucu) üretimde hata verir
+ */
+function secret(): Uint8Array {
+  if (cachedSecret) return cachedSecret;
+  const env = process.env.SESSION_SECRET;
+  if (env && env.length >= 16) return (cachedSecret = new TextEncoder().encode(env));
+
+  const file = path.join(process.cwd(), "data", ".session-secret");
+  try {
+    let s = "";
+    try {
+      s = fs.readFileSync(file, "utf8").trim();
+    } catch {}
+    if (s.length < 32) {
+      s = randomBytes(32).toString("hex");
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, s, "utf8");
+    }
+    return (cachedSecret = new TextEncoder().encode(s));
+  } catch {
     if (process.env.NODE_ENV === "production") {
       throw new Error("SESSION_SECRET (en az 16 karakter) tanımlanmalıdır.");
     }
-    return new TextEncoder().encode("dev-only-insecure-secret-change-me");
+    return (cachedSecret = new TextEncoder().encode("dev-only-insecure-secret-change-me"));
   }
-  return new TextEncoder().encode(s);
 }
 
 async function sign(payload: Record<string, unknown>, maxAge: number) {
