@@ -62,13 +62,20 @@ function AuthModal({ mode, setMode, onClose }: { mode: Mode; setMode: (m: Mode) 
     e.preventDefault();
     setError("");
     start(async () => {
-      const res =
-        mode === "register" ? await registerShop({ shopName, phone, pin }) : await loginShop({ phone, pin });
-      if (res.ok) {
-        router.push("/panel");
-        router.refresh();
-      } else {
-        setError(res.error);
+      try {
+        const res =
+          mode === "register" ? await registerShop({ shopName, phone, pin }) : await loginShop({ phone, pin });
+        if (res.ok) {
+          router.push("/panel");
+          router.refresh();
+        } else {
+          setError(res.error);
+        }
+      } catch (err) {
+        console.error(err);
+        setError(
+          `Sunucuya ulaşılamadı. Sayfayı yenileyip (Ctrl+F5) tekrar deneyin. ${err instanceof Error ? `(${err.message.slice(0, 120)})` : ""}`
+        );
       }
     });
   };

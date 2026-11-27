@@ -1,6 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { db } from "./supabase";
 import { SHOP_COLUMNS, type Product, type Shop } from "./types";
@@ -54,6 +55,19 @@ interface DbFile {
 
 export const DATA_DIR = path.join(process.cwd(), "data");
 const DB_FILE = path.join(DATA_DIR, "db.json");
+const ALT_DB_FILE = path.join(os.tmpdir(), "cicekvitrin-data", "db.json");
+
+/** Proje klasörüne yazılamadıysa yedek konum kullanılmış olabilir: daha yeni olanı seç. */
+function pickInitialDbFile(): string {
+  try {
+    if (!fs.existsSync(ALT_DB_FILE)) return DB_FILE;
+    if (!fs.existsSync(DB_FILE)) return ALT_DB_FILE;
+    return fs.statSync(ALT_DB_FILE).mtimeMs > fs.statSync(DB_FILE).mtimeMs ? ALT_DB_FILE : DB_FILE;
+  } catch {
+    return DB_FILE;
+  }
+}
+let activeDbFile = pickInitialDbFile();
 
 function sleepSync(ms: number) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -73,7 +87,7 @@ class LocalStore implements Store {
     // Windows'ta dosya anlık kilitli olabilir (antivirüs / editör tarayıcısı) -> kısa tekrar dene
     for (let i = 0; i < 6; i++) {
       try {
-        const raw = JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
+        const raw = JSON.parse(fs.readFileSync(activeDbFile, "utf8"));
         return { shops: raw.shops ?? [], products: raw.products ?? [] };
       } catch (e) {
         const code = (e as NodeJS.ErrnoException).code;
@@ -86,15 +100,35 @@ class LocalStore implements Store {
   }
 
   private write(data: DbFile) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+    try {
+      this.writeTo(activeDbFile, data);
+    } catch (e) {
+      // Proje klasörüne yazılamıyorsa (kilit / izin) geçici klasöre geç; kayıt yine de çalışsın
+      const alt = ALT_DB_FILE;
+      if (activeDbFile === alt) throw e;
+      console.warn(`[LocalStore] ${activeDbFile} yazılamadı (${e instanceof Error ? e.message : e}); ${alt} kullanılacak`);
+      try {
+        const existing = fs.existsSync(activeDbFile) ? fs.readFileSync(activeDbFile, "utf8") : null;
+        if (existing && !fs.existsSync(alt)) {
+          fs.mkdirSync(path.dirname(alt), { recursive: true });
+          fs.writeFileSync(alt, existing, "utf8");
+        }
+      } catch {}
+      this.writeTo(alt, data);
+      activeDbFile = alt;
+    }
+  }
+
+  private writeTo(file: string, data: DbFile) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
     const json = JSON.stringify(data, null, 2);
-    const tmp = `${DB_FILE}.${process.pid}.tmp`;
+    const tmp = `${file}.${process.pid}.tmp`;
 
     // 1) Önce güvenli yol: geçici dosyaya yaz, sonra yeniden adlandır (kilit varsa tekrar dene)
     for (let i = 0; i < 6; i++) {
       try {
         fs.writeFileSync(tmp, json, "utf8");
-        fs.renameSync(tmp, DB_FILE);
+        fs.renameSync(tmp, file);
         return;
       } catch (e) {
         const code = (e as NodeJS.ErrnoException).code;
@@ -108,7 +142,7 @@ class LocalStore implements Store {
     } catch {}
     for (let i = 0; i < 6; i++) {
       try {
-        fs.writeFileSync(DB_FILE, json, "utf8");
+        fs.writeFileSync(file, json, "utf8");
         return;
       } catch (e) {
         const code = (e as NodeJS.ErrnoException).code;
@@ -305,7 +339,13 @@ class SupabaseStore implements Store {
     if (!error && data) return { id: data.id as string };
     if (error?.code === "23505") return { error: error.message.includes("phone") ? ("phone" as const) : ("slug" as const) };
     console.error("[SupabaseStore.createShop]", error);
-    return { error: "unknown" as const, detail: error?.message };
+    const m = error?.message ?? "";
+    const detail = /schema cache|does not exist|PGRST205|42P01/i.test(m)
+      ? "Supabase tabloları yok. supabase/schema.sql dosyasını SQL Editor'da çalıştırın."
+      : /invalid api key|jwt/i.test(m)
+        ? "Supabase anahtarı geçersiz (service_role anahtarı gerekli)."
+        : m.slice(0, 200);
+    return { error: "unknown" as const, detail };
   }
   async updateShop(id: string, patch: ShopPatch) {
     const { data, error } = await db().from("shops").update(patch).eq("id", id).select(SHOP_COLUMNS).maybeSingle();

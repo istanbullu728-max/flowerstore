@@ -68,15 +68,30 @@ export async function registerShop(input: {
       }
       if (res.error === "phone") return { ok: false, error: "Bu telefonla zaten bir mağaza var." };
       if (res.error === "slug") continue; // yarış durumu, yeni slug dene
-      // Geliştirme modunda gerçek nedeni de göster ki sorun hemen anlaşılsın
-      const detail = process.env.NODE_ENV !== "production" && res.detail ? ` (${res.detail})` : "";
-      return { ok: false, error: `Mağaza oluşturulamadı. Lütfen tekrar deneyin.${detail}` };
+      // Gerçek nedeni de göster ki sorun hemen anlaşılsın (kurulum aşamasında işe yarar)
+      const detail = res.detail ? ` Neden: ${res.detail}` : "";
+      return { ok: false, error: `Mağaza oluşturulamadı.${detail}` };
     }
     return { ok: false, error: "Mağaza adresi üretilemedi, farklı bir ad deneyin." };
   } catch (e) {
-    console.error(e);
-    return { ok: false, error: "Beklenmeyen bir hata oluştu. Lütfen tekrar deneyin." };
+    console.error("[registerShop]", e);
+    const msg = e instanceof Error ? e.message : String(e);
+    return { ok: false, error: `Beklenmeyen bir hata oluştu. Neden: ${friendlyError(msg)}` };
   }
+}
+
+/** Kurulum hatalarını (Supabase tabloları yok, anahtar yanlış vb.) anlaşılır Türkçeye çevirir. */
+function friendlyError(msg: string): string {
+  if (/schema cache|does not exist|PGRST205|42P01/i.test(msg)) {
+    return "Supabase tabloları yok. supabase/schema.sql dosyasını Supabase > SQL Editor'da çalıştırın.";
+  }
+  if (/invalid api key|jwt|apikey/i.test(msg)) {
+    return "Supabase anahtarı geçersiz. SUPABASE_SERVICE_ROLE_KEY olarak 'service_role' anahtarını girin.";
+  }
+  if (/fetch failed|ENOTFOUND|ECONNREFUSED/i.test(msg)) {
+    return "Supabase adresine ulaşılamıyor. NEXT_PUBLIC_SUPABASE_URL değerini kontrol edin.";
+  }
+  return msg.slice(0, 200);
 }
 
 export async function loginShop(input: { phone: string; pin: string }): Promise<Result> {
