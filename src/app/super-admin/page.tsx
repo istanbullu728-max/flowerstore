@@ -13,5 +13,5 @@ export default async function SuperAdminPage() {
 
   const store = getStore();
   const [shops, productCount] = await Promise.all([store.listShops(), store.productCounts()]);
-  return <AdminDashboard shops={shops} productCount={productCount} localMode={store.mode === "local"} />;
+  return <AdminDashboard shops={shops} productCount={productCount} />;
 }

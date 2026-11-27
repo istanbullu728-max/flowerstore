@@ -14,7 +14,7 @@ let cachedSecret: Uint8Array | null = null;
 /**
  * Oturum imza anahtarı:
  *  1) SESSION_SECRET ortam değişkeni
- *  2) yoksa data/.session-secret dosyasında otomatik üretilip saklanır (yerel mod: kurulum gerekmez)
+ *  2) yoksa data/.session-secret dosyasında otomatik üretilip saklanır (kurulum gerekmez)
  *  3) dosya yazılamıyorsa (örn. salt-okunur sunucu) üretimde hata verir
  */
 function secret(): Uint8Array {
@@ -22,7 +22,8 @@ function secret(): Uint8Array {
   const env = process.env.SESSION_SECRET;
   if (env && env.length >= 16) return (cachedSecret = new TextEncoder().encode(env));
 
-  const file = path.join(process.cwd(), "data", ".session-secret");
+  const dir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(process.cwd(), "data");
+  const file = path.join(dir, ".session-secret");
   try {
     let s = "";
     try {

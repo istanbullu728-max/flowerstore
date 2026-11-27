@@ -3,7 +3,7 @@ import path from "node:path";
 import { NextResponse } from "next/server";
 import { DATA_DIR } from "@/lib/store";
 
-// Yerel (Supabase'siz) modda yüklenen logoları sunar.
+// Yüklenen logoları (data/uploads) sunar.
 const TYPES: Record<string, string> = {
   png: "image/png",
   jpg: "image/jpeg",

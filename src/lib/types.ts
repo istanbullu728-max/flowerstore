@@ -34,5 +34,3 @@ export type ActionResult<T = undefined> =
   | ({ ok: true } & (T extends undefined ? object : { data: T }))
   | { ok: false; error: string };
 
-export const SHOP_COLUMNS =
-  "id, slug, shop_name, phone, logo_url, address, working_hours, theme, is_published, status, trial_ends_at, created_at";

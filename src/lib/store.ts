@@ -3,13 +3,12 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { db } from "./supabase";
-import { SHOP_COLUMNS, type Product, type Shop } from "./types";
+import type { Product, Shop } from "./types";
 
 /**
- * Veri katmanı: tek arayüz, iki arka uç.
- *  - Supabase anahtarları (.env.local) varsa -> Supabase (PostgreSQL + Storage)
- *  - Yoksa -> yerel dosya (data/db.json). Kurulum gerektirmez, hemen çalışır.
+ * Veri katmanı: yerel JSON dosyası (data/db.json). Dış servis / kurulum gerektirmez.
+ *  - Konumu değiştirmek için DATA_DIR ortam değişkenini kullanın (örn. kalıcı disk: DATA_DIR=/data)
+ *  - Mağazalar, ürünler ve yüklenen logolar bu klasörde saklanır; yedeklemek için klasörü kopyalamak yeterli.
  */
 
 export type ShopPatch = Partial<Omit<Shop, "id" | "created_at">> & { pin_code?: string };
@@ -18,7 +17,7 @@ export type NewProduct = Omit<Product, "id" | "created_at">;
 export type ProductPatch = Partial<Pick<Product, "price" | "in_stock" | "name">>;
 
 export interface Store {
-  mode: "supabase" | "local";
+  mode: "local";
   getShopById(id: string): Promise<Shop | null>;
   getShopBySlug(slug: string): Promise<Shop | null>;
   getShopCreds(phone: string): Promise<{ id: string; pin_code: string } | null>;
@@ -53,7 +52,7 @@ interface DbFile {
   products: Product[];
 }
 
-export const DATA_DIR = path.join(process.cwd(), "data");
+export const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(process.cwd(), "data");
 const DB_FILE = path.join(DATA_DIR, "db.json");
 const ALT_DB_FILE = path.join(os.tmpdir(), "cicekvitrin-data", "db.json");
 
@@ -104,6 +103,10 @@ class LocalStore implements Store {
       this.writeTo(activeDbFile, data);
     } catch (e) {
       // Proje klasörüne yazılamıyorsa (kilit / izin) geçici klasöre geç; kayıt yine de çalışsın
+      // Üretimde geçici klasöre yazmak veri kaybına yol açar; net hata ver
+      if (process.env.NODE_ENV === "production") {
+        throw new Error(`Veri klasörüne yazılamıyor (${DATA_DIR}). Kalıcı bir klasör için DATA_DIR ayarlayın. (${e instanceof Error ? e.message : e})`);
+      }
       const alt = ALT_DB_FILE;
       if (activeDbFile === alt) throw e;
       console.warn(`[LocalStore] ${activeDbFile} yazılamadı (${e instanceof Error ? e.message : e}); ${alt} kullanılacak`);
@@ -287,152 +290,11 @@ class LocalStore implements Store {
   }
 }
 
-/* ===================================================================
- *  SUPABASE ARKA UCU
- * =================================================================== */
-
-function throwIf(error: { message: string } | null) {
-  if (error) throw new Error(error.message);
-}
-
-class SupabaseStore implements Store {
-  mode = "supabase" as const;
-
-  async getShopById(id: string) {
-    const { data, error } = await db().from("shops").select(SHOP_COLUMNS).eq("id", id).maybeSingle();
-    throwIf(error);
-    return (data as unknown as Shop) ?? null;
-  }
-  async getShopBySlug(slug: string) {
-    const { data, error } = await db().from("shops").select(SHOP_COLUMNS).eq("slug", slug).maybeSingle();
-    throwIf(error);
-    return (data as unknown as Shop) ?? null;
-  }
-  async getShopCreds(phone: string) {
-    const { data, error } = await db().from("shops").select("id, pin_code").eq("phone", phone).maybeSingle();
-    throwIf(error);
-    return data ?? null;
-  }
-  async getPinHash(id: string) {
-    const { data, error } = await db().from("shops").select("pin_code").eq("id", id).maybeSingle();
-    throwIf(error);
-    return data?.pin_code ?? null;
-  }
-  async phoneTaken(phone: string, exceptId?: string) {
-    let q = db().from("shops").select("id").eq("phone", phone);
-    if (exceptId) q = q.neq("id", exceptId);
-    const { data, error } = await q.maybeSingle();
-    throwIf(error);
-    return !!data;
-  }
-  async takenSlugs(base: string) {
-    const { data, error } = await db().from("shops").select("slug").like("slug", `${base}%`);
-    throwIf(error);
-    return new Set((data ?? []).map((r: { slug: string }) => r.slug));
-  }
-  async createShop(n: NewShop) {
-    const { data, error } = await db()
-      .from("shops")
-      .insert({ ...n, status: "trial" })
-      .select("id")
-      .single();
-    if (!error && data) return { id: data.id as string };
-    if (error?.code === "23505") return { error: error.message.includes("phone") ? ("phone" as const) : ("slug" as const) };
-    console.error("[SupabaseStore.createShop]", error);
-    const m = error?.message ?? "";
-    const detail = /schema cache|does not exist|PGRST205|42P01/i.test(m)
-      ? "Supabase tabloları yok. supabase/schema.sql dosyasını SQL Editor'da çalıştırın."
-      : /invalid api key|jwt/i.test(m)
-        ? "Supabase anahtarı geçersiz (service_role anahtarı gerekli)."
-        : m.slice(0, 200);
-    return { error: "unknown" as const, detail };
-  }
-  async updateShop(id: string, patch: ShopPatch) {
-    const { data, error } = await db().from("shops").update(patch).eq("id", id).select(SHOP_COLUMNS).maybeSingle();
-    throwIf(error);
-    return (data as unknown as Shop) ?? null;
-  }
-  async deleteShop(id: string) {
-    const { error } = await db().from("shops").delete().eq("id", id);
-    throwIf(error);
-  }
-  async listShops() {
-    const { data, error } = await db().from("shops").select(SHOP_COLUMNS).order("created_at", { ascending: false });
-    throwIf(error);
-    return (data ?? []) as unknown as Shop[];
-  }
-  async listProducts(shopId: string) {
-    const { data, error } = await db()
-      .from("products")
-      .select("*")
-      .eq("shop_id", shopId)
-      .order("sort_order", { ascending: true })
-      .order("created_at", { ascending: false });
-    throwIf(error);
-    return (data ?? []) as Product[];
-  }
-  async productCounts() {
-    const { data, error } = await db().from("products").select("shop_id");
-    throwIf(error);
-    const out: Record<string, number> = {};
-    (data ?? []).forEach((r: { shop_id: string }) => (out[r.shop_id] = (out[r.shop_id] ?? 0) + 1));
-    return out;
-  }
-  async countProducts(shopId: string) {
-    const { count, error } = await db().from("products").select("id", { count: "exact", head: true }).eq("shop_id", shopId);
-    throwIf(error);
-    return count ?? 0;
-  }
-  async minSortOrder(shopId: string) {
-    const { data, error } = await db()
-      .from("products")
-      .select("sort_order")
-      .eq("shop_id", shopId)
-      .order("sort_order", { ascending: true })
-      .limit(1)
-      .maybeSingle();
-    throwIf(error);
-    return data?.sort_order ?? 0;
-  }
-  async addProduct(p: NewProduct) {
-    const { data, error } = await db().from("products").insert(p).select("*").single();
-    throwIf(error);
-    return data as Product;
-  }
-  async addProducts(rows: NewProduct[]) {
-    const { data, error } = await db().from("products").insert(rows).select("*").order("sort_order");
-    throwIf(error);
-    return (data ?? []) as Product[];
-  }
-  async updateProduct(id: string, shopId: string, patch: ProductPatch) {
-    const { error } = await db().from("products").update(patch).eq("id", id).eq("shop_id", shopId);
-    throwIf(error);
-  }
-  async deleteProduct(id: string, shopId: string) {
-    const { error } = await db().from("products").delete().eq("id", id).eq("shop_id", shopId);
-    throwIf(error);
-  }
-  async saveLogo(shopId: string, filename: string, bytes: Uint8Array, contentType: string) {
-    const p = `${shopId}/${filename}`;
-    const { error } = await db().storage.from("logos").upload(p, bytes, {
-      contentType,
-      upsert: true,
-      cacheControl: "31536000",
-    });
-    if (error) throw new Error(error.message);
-    return db().storage.from("logos").getPublicUrl(p).data.publicUrl;
-  }
-}
-
 /* ------------------------------------------------------------------ */
 
 let instance: Store | null = null;
 
-export function hasSupabaseEnv() {
-  return !!process.env.NEXT_PUBLIC_SUPABASE_URL && !!process.env.SUPABASE_SERVICE_ROLE_KEY;
-}
-
 export function getStore(): Store {
-  if (!instance) instance = hasSupabaseEnv() ? new SupabaseStore() : new LocalStore();
+  if (!instance) instance = new LocalStore();
   return instance;
 }

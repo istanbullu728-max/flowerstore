@@ -80,16 +80,10 @@ export async function registerShop(input: {
   }
 }
 
-/** Kurulum hatalarını (Supabase tabloları yok, anahtar yanlış vb.) anlaşılır Türkçeye çevirir. */
+/** Teknik hata mesajını kısaltır. */
 function friendlyError(msg: string): string {
-  if (/schema cache|does not exist|PGRST205|42P01/i.test(msg)) {
-    return "Supabase tabloları yok. supabase/schema.sql dosyasını Supabase > SQL Editor'da çalıştırın.";
-  }
-  if (/invalid api key|jwt|apikey/i.test(msg)) {
-    return "Supabase anahtarı geçersiz. SUPABASE_SERVICE_ROLE_KEY olarak 'service_role' anahtarını girin.";
-  }
-  if (/fetch failed|ENOTFOUND|ECONNREFUSED/i.test(msg)) {
-    return "Supabase adresine ulaşılamıyor. NEXT_PUBLIC_SUPABASE_URL değerini kontrol edin.";
+  if (/EROFS|EACCES|EPERM|ENOSPC|Veri klasörüne/i.test(msg)) {
+    return "Veri klasörüne yazılamıyor. Sunucunun dosya yazma iznini ve DATA_DIR ayarını kontrol edin. (" + msg.slice(0, 160) + ")";
   }
   return msg.slice(0, 200);
 }
