@@ -1,0 +1,68 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --t-bg: 250 248 245;
+  --t-surface: 255 255 255;
+  --t-primary: 6 78 59;
+  --t-primary-fg: 250 248 245;
+  --t-accent: 184 146 58;
+  --t-text: 28 25 23;
+  --t-muted: 120 113 108;
+  --t-border: 231 224 211;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  scroll-behavior: smooth;
+}
+
+body {
+  @apply bg-[#FAF8F5] text-stone-900 antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* iOS'ta input'a tıklayınca zoom yapmasın */
+input,
+textarea,
+select {
+  font-size: 16px;
+}
+
+@layer utilities {
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .pb-safe {
+    padding-bottom: max(env(safe-area-inset-bottom), 0px);
+  }
+  .text-balance {
+    text-wrap: balance;
+  }
+}
+
+@layer components {
+  .field {
+    @apply w-full rounded-xl border border-stone-200 bg-white px-4 py-3 text-base text-stone-900 placeholder:text-stone-400 outline-none transition focus:border-brand-700 focus:ring-4 focus:ring-brand-700/10;
+  }
+  .label {
+    @apply mb-1.5 block text-sm font-medium text-stone-700;
+  }
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-5 py-3 text-base font-semibold transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60;
+  }
+  .btn-primary {
+    @apply btn bg-brand-900 text-white shadow-sm hover:bg-brand-800;
+  }
+  .btn-gold {
+    @apply btn bg-gold-500 text-brand-950 shadow-sm hover:bg-gold-400;
+  }
+  .btn-ghost {
+    @apply btn border border-stone-200 bg-white text-stone-800 hover:bg-stone-50;
+  }
+}
