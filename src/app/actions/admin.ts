@@ -1,50 +1,56 @@
 "use server";
 
-import { timingSafeEqual } from "node:crypto";
-import bcrypt from "bcryptjs";
-import { getStore } from "@/lib/store";
-import { createAdminSession, destroyAdminSession, isAdminSession } from "@/lib/session";
-import { adminPassword } from "@/lib/admin-config";
+import * as db from "@/lib/db";
+import { clearAdminToken, getAdminToken, setAdminToken } from "@/lib/session";
 import { clientIp, hit } from "@/lib/ratelimit";
 import type { ShopStatus } from "@/lib/types";
 
 type Res = { ok: true } | { ok: false; error: string };
 
-async function requireAdmin() {
-  if (!(await isAdminSession())) throw new Error("UNAUTH");
+async function requireToken() {
+  const token = await getAdminToken();
+  if (!token) throw new Error("UNAUTH");
+  return token;
 }
 
 function fail(e: unknown): Res {
   if (e instanceof Error && e.message === "UNAUTH") return { ok: false, error: "Yetkisiz işlem." };
-  console.error(e);
-  return { ok: false, error: "Beklenmeyen bir hata oluştu." };
+  return { ok: false, error: db.explain(e) };
+}
+
+function toRes(r: db.DbResult): Res {
+  return r.ok ? { ok: true } : { ok: false, error: r.error === "unauthorized" ? "Yetkisiz işlem." : db.codeText(r.error) };
 }
 
 export async function adminLogin(password: string): Promise<Res> {
-  const expected = adminPassword();
-  if (!expected) return { ok: false, error: "SUPER_ADMIN_PASSWORD .env.local dosyasında tanımlı değil." };
+  try {
+    const ip = await clientIp();
+    if (!hit(`admin:${ip}`, 10, 10 * 60 * 1000)) return { ok: false, error: "Çok fazla deneme. 10 dakika bekleyin." };
 
-  const ip = await clientIp();
-  if (!hit(`admin:${ip}`, 5, 10 * 60 * 1000)) return { ok: false, error: "Çok fazla deneme. 10 dakika bekleyin." };
-
-  const a = Buffer.from(password ?? "");
-  const b = Buffer.from(expected);
-  if (a.length !== b.length || !timingSafeEqual(a, b)) return { ok: false, error: "Şifre hatalı." };
-
-  await createAdminSession();
-  return { ok: true };
+    const res = await db.adminLogin(password ?? "");
+    if (!res.ok) return { ok: false, error: res.error === "invalid" ? "Şifre hatalı." : db.codeText(res.error) };
+    await setAdminToken(res.token);
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
 }
 
 export async function adminLogout() {
-  await destroyAdminSession();
+  try {
+    const token = await getAdminToken();
+    if (token) await db.adminLogout(token);
+  } catch (e) {
+    console.error("[adminLogout]", e);
+  }
+  await clearAdminToken();
 }
 
 export async function adminSetStatus(shopId: string, status: ShopStatus): Promise<Res> {
   try {
-    await requireAdmin();
+    const token = await requireToken();
     if (!["trial", "active", "expired"].includes(status)) return { ok: false, error: "Geçersiz durum." };
-    await getStore().updateShop(shopId, { status });
-    return { ok: true };
+    return toRes(await db.adminSetStatus(token, shopId, status));
   } catch (e) {
     return fail(e);
   }
@@ -53,14 +59,9 @@ export async function adminSetStatus(shopId: string, status: ShopStatus): Promis
 /** Deneme süresini bugünden (veya hâlâ süresi varsa bitiş tarihinden) itibaren uzatır ve durumu 'trial' yapar. */
 export async function adminExtendTrial(shopId: string, days: number): Promise<Res> {
   try {
-    await requireAdmin();
+    const token = await requireToken();
     const d = Math.min(365, Math.max(1, Math.floor(days)));
-    const store = getStore();
-    const shop = await store.getShopById(shopId);
-    if (!shop) return { ok: false, error: "Mağaza bulunamadı." };
-    const base = Math.max(Date.now(), new Date(shop.trial_ends_at).getTime());
-    await store.updateShop(shopId, { trial_ends_at: new Date(base + d * 86_400_000).toISOString(), status: "trial" });
-    return { ok: true };
+    return toRes(await db.adminExtendTrial(token, shopId, d));
   } catch (e) {
     return fail(e);
   }
@@ -68,9 +69,8 @@ export async function adminExtendTrial(shopId: string, days: number): Promise<Re
 
 export async function adminSetPublished(shopId: string, published: boolean): Promise<Res> {
   try {
-    await requireAdmin();
-    await getStore().updateShop(shopId, { is_published: published });
-    return { ok: true };
+    const token = await requireToken();
+    return toRes(await db.adminSetPublished(token, shopId, published));
   } catch (e) {
     return fail(e);
   }
@@ -78,9 +78,8 @@ export async function adminSetPublished(shopId: string, published: boolean): Pro
 
 export async function adminDeleteShop(shopId: string): Promise<Res> {
   try {
-    await requireAdmin();
-    await getStore().deleteShop(shopId);
-    return { ok: true };
+    const token = await requireToken();
+    return toRes(await db.adminDeleteShop(token, shopId));
   } catch (e) {
     return fail(e);
   }
@@ -88,10 +87,9 @@ export async function adminDeleteShop(shopId: string): Promise<Res> {
 
 export async function adminResetPin(shopId: string, pin: string): Promise<Res> {
   try {
-    await requireAdmin();
+    const token = await requireToken();
     if (!/^\d{4}$/.test(pin)) return { ok: false, error: "PIN 4 rakam olmalı." };
-    await getStore().updateShop(shopId, { pin_code: await bcrypt.hash(pin, 8) });
-    return { ok: true };
+    return toRes(await db.adminResetPin(token, shopId, pin));
   } catch (e) {
     return fail(e);
   }

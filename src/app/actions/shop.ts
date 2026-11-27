@@ -1,8 +1,7 @@
 "use server";
 
-import bcrypt from "bcryptjs";
-import { getStore } from "@/lib/store";
-import { getSessionShopId } from "@/lib/session";
+import * as db from "@/lib/db";
+import { getShopToken } from "@/lib/session";
 import type { Shop, ThemeId } from "@/lib/types";
 import { isThemeId } from "@/lib/themes";
 import { hit } from "@/lib/ratelimit";
@@ -10,26 +9,25 @@ import { isHttpUrl, normalizePhone } from "@/lib/utils";
 
 type Res<T = undefined> = ({ ok: true } & (T extends undefined ? object : { data: T })) | { ok: false; error: string };
 
-async function requireShopId() {
-  const id = await getSessionShopId();
-  if (!id) throw new Error("UNAUTH");
-  return id;
+async function requireToken() {
+  const token = await getShopToken();
+  if (!token) throw new Error("UNAUTH");
+  return token;
 }
 
 function fail(e: unknown): { ok: false; error: string } {
   if (e instanceof Error && e.message === "UNAUTH") {
-    return { ok: false, error: "Oturum süreniz doldu. Lütfen tekrar giriş yapın." };
+    return { ok: false, error: db.codeText("unauthorized") };
   }
-  console.error(e);
-  return { ok: false, error: "Beklenmeyen bir hata oluştu." };
+  return { ok: false, error: db.explain(e) };
 }
 
 export async function updateTheme(theme: ThemeId): Promise<Res> {
   try {
-    const id = await requireShopId();
+    const token = await requireToken();
     if (!isThemeId(theme)) return { ok: false, error: "Geçersiz tema." };
-    await getStore().updateShop(id, { theme });
-    return { ok: true };
+    const res = await db.updateTheme(token, theme);
+    return res.ok ? { ok: true } : { ok: false, error: db.codeText(res.error) };
   } catch (e) {
     return fail(e);
   }
@@ -44,29 +42,25 @@ export async function updateSettings(input: {
   logo_url: string | null;
 }): Promise<Res<Shop>> {
   try {
-    const id = await requireShopId();
-    const store = getStore();
+    const token = await requireToken();
     const shop_name = input.shop_name.trim().replace(/\s+/g, " ");
     const phone = normalizePhone(input.phone);
     const logo = (input.logo_url ?? "").trim();
 
     if (shop_name.length < 2 || shop_name.length > 60) return { ok: false, error: "İşletme adı 2-60 karakter olmalı." };
     if (!phone) return { ok: false, error: "Geçerli bir WhatsApp telefonu girin." };
-    if (logo && !isHttpUrl(logo) && !logo.startsWith("/api/uploads/")) {
-      return { ok: false, error: "Logo bağlantısı geçerli bir adres olmalı." };
-    }
-    if (await store.phoneTaken(phone, id)) return { ok: false, error: "Bu telefon başka bir mağazada kullanılıyor." };
+    if (logo && !isHttpUrl(logo)) return { ok: false, error: "Logo bağlantısı geçerli bir adres olmalı." };
 
-    const data = await store.updateShop(id, {
-      shop_name,
+    const res = await db.updateSettings(token, {
+      name: shop_name,
       phone,
       address: input.address.trim().slice(0, 300),
-      working_hours: input.working_hours.trim().slice(0, 80),
-      is_published: !!input.is_published,
-      logo_url: logo || null,
+      hours: input.working_hours.trim().slice(0, 80),
+      published: !!input.is_published,
+      logo,
     });
-    if (!data) return { ok: false, error: "Mağaza bulunamadı." };
-    return { ok: true, data };
+    if (!res.ok) return { ok: false, error: db.codeText(res.error) };
+    return { ok: true, data: res.shop };
   } catch (e) {
     return fail(e);
   }
@@ -74,23 +68,34 @@ export async function updateSettings(input: {
 
 const ALLOWED_LOGO = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml"];
 
+/** Logoyu Supabase Storage'daki "logos" (public) bucket'ına yükler → herkese açık URL döner. */
 export async function uploadLogo(formData: FormData): Promise<Res<{ url: string }>> {
   try {
-    const id = await requireShopId();
+    const token = await requireToken();
     const file = formData.get("file");
     if (!(file instanceof File) || file.size === 0) return { ok: false, error: "Dosya seçilmedi." };
     if (!ALLOWED_LOGO.includes(file.type)) return { ok: false, error: "Sadece PNG, JPG, WEBP, GIF veya SVG yükleyin." };
     if (file.size > 2 * 1024 * 1024) return { ok: false, error: "Logo en fazla 2 MB olabilir." };
 
-    const ext = file.type === "image/svg+xml" ? "svg" : file.type.split("/")[1].replace("jpeg", "jpg");
-    const bytes = new Uint8Array(await file.arrayBuffer());
+    const shopId = await db.whoami(token);
+    if (!shopId) return { ok: false, error: db.codeText("unauthorized") };
+    if (!hit(`logo:${shopId}`, 20, 60 * 60 * 1000)) {
+      return { ok: false, error: "Çok fazla yükleme yaptınız. Biraz sonra tekrar deneyin." };
+    }
 
+    const ext = file.type === "image/svg+xml" ? "svg" : file.type.split("/")[1].replace("jpeg", "jpg");
     try {
-      const url = await getStore().saveLogo(id, `logo-${Date.now()}.${ext}`, bytes, file.type);
+      const url = await db.uploadLogoFile(shopId, file, ext);
       return { ok: true, data: { url } };
     } catch (err) {
-      console.error(err);
-      return { ok: false, error: "Logo yüklenemedi. Bunun yerine logo bağlantısı (URL) yapıştırabilirsiniz." };
+      console.error("[uploadLogo]", err);
+      const msg = err instanceof Error ? err.message : "";
+      const hint = /bucket not found/i.test(msg)
+        ? "Supabase'de 'logos' bucket'ı yok: supabase/schema.sql dosyasını SQL Editor'de çalıştırın."
+        : /row-level security|not allowed|policy/i.test(msg)
+          ? "Logo yükleme izni yok: supabase/schema.sql dosyasındaki storage politikalarını çalıştırın."
+          : "Logo yüklenemedi. Bunun yerine logo bağlantısı (URL) yapıştırabilirsiniz.";
+      return { ok: false, error: hint };
     }
   } catch (e) {
     return fail(e);
@@ -99,17 +104,10 @@ export async function uploadLogo(formData: FormData): Promise<Res<{ url: string 
 
 export async function changePin(input: { current: string; next: string }): Promise<Res> {
   try {
-    const id = await requireShopId();
+    const token = await requireToken();
     if (!/^\d{4}$/.test(input.next)) return { ok: false, error: "Yeni PIN tam 4 rakam olmalı." };
-    if (!hit(`pin:${id}`, 5, 10 * 60 * 1000)) return { ok: false, error: "Çok fazla deneme. Biraz sonra tekrar deneyin." };
-
-    const store = getStore();
-    const hash = await store.getPinHash(id);
-    if (!hash || !(await bcrypt.compare(input.current, hash))) {
-      return { ok: false, error: "Mevcut PIN hatalı." };
-    }
-    await store.updateShop(id, { pin_code: await bcrypt.hash(input.next, 8) });
-    return { ok: true };
+    const res = await db.changePin(token, input.current, input.next);
+    return res.ok ? { ok: true } : { ok: false, error: db.codeText(res.error) };
   } catch (e) {
     return fail(e);
   }

@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { Loader2, ShieldCheck } from "lucide-react";
 import { adminLogin } from "@/app/actions/admin";
 
-export function AdminLogin({ devHint = false }: { devHint?: boolean }) {
+export function AdminLogin() {
   const router = useRouter();
   const [pw, setPw] = useState("");
   const [error, setError] = useState("");
@@ -43,11 +43,6 @@ export function AdminLogin({ devHint = false }: { devHint?: boolean }) {
           autoFocus
           autoComplete="current-password"
         />
-        {devHint && (
-          <p className="rounded-xl bg-amber-50 px-4 py-3 text-xs text-amber-800">
-            Geliştirme modu: <b>SUPER_ADMIN_PASSWORD</b> tanımlı değil, geçici şifre: <b>admin1234</b>
-          </p>
-        )}
         {error && <p className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p>}
         <button className="btn-primary w-full" disabled={pending || !pw}>
           {pending && <Loader2 className="animate-spin" size={18} />} Giriş

@@ -2,15 +2,11 @@
 const nextConfig = {
   reactStrictMode: true,
   experimental: {
+    // Logo yükleme (en fazla 2 MB) server action üzerinden Supabase Storage'a gider
     serverActions: { bodySizeLimit: "3mb" },
   },
-  webpack: (config) => {
-    // Yerel veritabanı (data/) değişince dev sunucusu gereksiz yere tetiklenmesin
-    config.watchOptions = {
-      ...config.watchOptions,
-      ignored: ["**/node_modules/**", "**/.git/**", "**/data/**"],
-    };
-    return config;
+  images: {
+    remotePatterns: [{ protocol: "https", hostname: "**.supabase.co" }],
   },
 };
 
